@@ -16,6 +16,8 @@ services:
     memswap_limit: 256m
     environment:
       ESTANTE_CONFIG: /etc/estante/estante.json
+      # the dates on screen ("Finished 3 Nov 2026", "N finished in <year>") use local time
+      TZ: ${ESTANTE_TZ:-UTC}
     volumes:
       - ${ESTANTE_DATA:-/srv/appdata/estante}:/data
       - ${ESTANTE_CONFIG_FILE:?set ESTANTE_CONFIG_FILE to the path of estante.json}:/etc/estante/estante.json:ro

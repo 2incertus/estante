@@ -1252,3 +1252,54 @@ def test_snapshot_has_author(http, conductor):
     assert nl["author"] == "Park Saenal"
     assert nl["cover"] is True
     assert 0 <= nl["pct"] <= 100
+
+
+def test_shelf_minutes_zero_never_turns_on_a_timer(make_conductor):
+    c = make_conductor(walls=ONE_WALL, shelf_minutes=0)
+    rendered(c)
+    shelf = shelf_of(c)
+    assert shelf["sections"] > 1 and shelf["next_turn"] is None
+    count = render_count(c)
+    time.sleep(1.0)
+    assert shelf_of(c)["section"] == shelf["section"]
+    assert render_count(c) == count
+    # a request still turns it
+    c.next_shelf()
+    wait_until(lambda: shelf_of(c)["section"] == shelf["section"] % shelf["sections"] + 1)
+
+
+def test_an_updated_at_bump_redraws_and_keeps_the_cover(make_conductor, fake_abs):
+    c = make_conductor(start=False)
+    c._poll(c.clock())
+    assert c.render_count == 1
+    assert c.snapshot()["now_listening"]["cover"] is True
+    entries = fixture_json("in_progress.json")
+    entries["libraryItems"][0]["updatedAt"] += 1000
+    fake_abs.override("/api/me/items-in-progress", entries)
+    # the poll sees a new updatedAt (same progress): it counts as a change ...
+    assert c._fetch(c.clock()) is True
+    # ... and until the new cover loads the one on screen keeps serving
+    assert c.snapshot()["now_listening"]["cover"] is True
+    assert c.now_cover() is not None
+    c._render_guarded()
+    assert c.render_count == 2
+    assert c.snapshot()["now_listening"]["cover"] is True
+    assert c.now_cover() == (FIXTURES / "covers" / f"{IN_PROGRESS_ID}-w400.jpg").read_bytes()
+
+
+def test_an_updated_at_bump_redraws_on_the_next_poll(make_conductor, fake_abs):
+    c = make_conductor()
+    server = estante_ctl.serve(c.cfg, c)
+    try:
+        rendered(c)
+        count = render_count(c)
+        entries = fixture_json("in_progress.json")
+        entries["libraryItems"][0]["updatedAt"] += 1000
+        fake_abs.override("/api/me/items-in-progress", entries)
+        renders_after(c, count)
+        assert c.snapshot()["now_listening"]["cover"] is True
+        status, ctype, _, _ = get_raw(Http(server), "/cover")
+        assert status == 200 and ctype == "image/jpeg"
+    finally:
+        server.shutdown()
+        server.server_close()

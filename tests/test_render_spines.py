@@ -1,4 +1,5 @@
 """The shelf of spines: runs by series and author, packing into sections, spines and face-outs."""
+import dataclasses
 import json
 import time
 
@@ -848,3 +849,12 @@ def test_many_authors_fall_back_to_the_first_surname_not_a_cut_first_name():
     assert render_spines._surnames(author) == "Pike, Chika, Mack, Clute, Al-Nima, Stanton, Tatkin"
     assert render_spines._label_text(run, _room_for("PIKE ET AL.")) == "PIKE ET AL."
     assert render_spines._label_text(run, _room_for("PIKE")) == "PIKE"
+
+
+def test_no_timed_turn_drops_the_next_shelf_clause(library):
+    # shelf_minutes 0: the shelf only turns on request, so the footer promises no turn
+    view = dataclasses.replace(_section_view(library), shelf_minutes=0)
+    _, info = render_section(view, DARK)
+    assert info["sections"] > 1
+    assert info["footer"] == f"{info['count']} of 311 on this shelf  ·  Saenal to {info['last_author']}"
+    assert "next shelf" not in info["footer"]

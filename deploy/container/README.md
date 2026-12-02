@@ -30,18 +30,21 @@ install in `scripts/install.sh` is unchanged and stays the way back.
      "state_dir": "/data",
      "canvas": [1920, 1080],
      "rotate": 0,
-     "shelf_minutes": 1440,
+     "shelf_minutes": 0,
      "cover_width": 200,
      "now_cover_width": 520
    }
    ```
 
    `listen` 127.0.0.1 keeps the API (no auth) to the host; the server that shows the
-   image talks to it there. `shelf_minutes` 1440 turns the shelf once a day: the shelf is
-   shown on request, so the requester picks the section with `/show` or `/swap`.
+   image talks to it there. `shelf_minutes` 0 switches the timed turn off: the shelf is
+   shown on request, so the section moves only with `/show`, `/swap` or a new book in
+   Now listening, and the footer drops its "next shelf in" clause.
 
 2. `cp .env.example .env` and set `ESTANTE_CONFIG_FILE=<config-dir>/estante.json`
    (and `ESTANTE_DATA`, `ESTANTE_UID`/`ESTANTE_GID` when they differ from the defaults).
+   Set `ESTANTE_TZ` to the room's time zone: the dates on screen use local time, and the
+   container is UTC otherwise.
    Create the data directory, owned by that user.
 
 3. From this directory: `docker compose up -d --build`.

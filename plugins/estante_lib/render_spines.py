@@ -581,7 +581,8 @@ def _footer_text(count, total, first, last, sections, minutes):
     parts = [f"{count} of {total} on this shelf"]
     if count:
         parts.append(f"{first} to {last}")
-    if sections > 1:
+    # minutes 0: no timed turn (the shelf turns only on request), so no promise of one
+    if sections > 1 and minutes and minutes > 0:
         parts.append(f"next shelf in {minutes} min")
     return SEP.join(parts)
 

@@ -310,6 +310,10 @@ class Conductor(threading.Thread):
     def _shelf_seconds(self):
         return float(self.cfg.get("shelf_minutes", DEFAULTS["shelf_minutes"])) * 60
 
+    def _timed_turns(self):
+        """False with `shelf_minutes` 0: the shelf turns only on request (/swap, /show)."""
+        return self._shelf_seconds() > 0
+
     def next_shelf(self):
         """Turn to the next section now (the last wraps to the first) and restart its timer."""
         with self._lock:
@@ -403,13 +407,15 @@ class Conductor(threading.Thread):
         state = read_state(self.state_path)
         with self._lock:
             nl = self._nl
-            next_turn = datetime.now(timezone.utc) + timedelta(seconds=max(0.0, self._turn_at - self.clock()))
+            next_turn = None
+            if self._timed_turns():
+                next_turn = datetime.now(timezone.utc) + timedelta(seconds=max(0.0, self._turn_at - self.clock()))
             return {
                 "frame": getattr(self.fb, "frame", self.render_count),
                 "shelf": {
                     "section": self._section + 1,
                     "sections": self._sections,
-                    "next_turn": next_turn.isoformat(timespec="seconds"),
+                    "next_turn": next_turn.isoformat(timespec="seconds") if next_turn else None,
                 },
                 "wall": self._walls[self._wall].name,
                 "walls": [w.name for w in self._walls],
@@ -529,7 +535,7 @@ class Conductor(threading.Thread):
         shown = (
             index,
             section,
-            (nl.item_id, nl.last_update, nl.finished) if nl else None,
+            (nl.item_id, nl.updated_at, nl.last_update, nl.finished) if nl else None,
             tuple((b.item_id, b.status, b.updated_at) for b in books),
         )
         changed = shown != self._shown or items_due
@@ -669,9 +675,13 @@ class Conductor(threading.Thread):
         return self._now_cover[1]
 
     def _now_cover_path(self, nl):
-        """The cached cover file of `nl` once it has loaded, else None; under _lock."""
+        """The cached cover file of `nl`'s book once one has loaded, else None; under _lock.
+
+        Matched on the item only: when the book's updatedAt moves, the cover already
+        loaded keeps serving until the next render loads the new one.
+        """
         cover = self._now_cover
-        if nl is None or cover is None or cover[0] != (nl.item_id, nl.updated_at):
+        if nl is None or cover is None or cover[0][0] != nl.item_id:
             return None
         return cover[2]
 
@@ -809,7 +819,7 @@ class Conductor(threading.Thread):
         now = self.clock()
         if pending:
             self._run_pending(*pending)
-        elif self._books is not None and now >= turn_at:
+        elif self._books is not None and self._timed_turns() and now >= turn_at:
             self._turn_shelf(now)
         elif now >= next_poll:
             self._poll(now)

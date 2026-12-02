@@ -8,7 +8,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /opt/estante
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt \
+    # the dates on screen follow TZ (set in compose), which needs the zone database:
+    # tzdata ships in the slim base image; fail the build if a new base drops it
+    && test -f /usr/share/zoneinfo/UTC
 
 COPY ctl/estante_ctl.py ctl/
 COPY plugins/estante_lib plugins/estante_lib
