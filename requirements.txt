@@ -1,0 +1,2 @@
+# runtime dependencies of estante-ctl (the Dockerfile installs these); tests: requirements-dev.txt
+pillow==13.0.0

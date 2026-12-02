@@ -296,14 +296,16 @@ Missing keys take the defaults shown.
 | `fb_file`, `fb_size`, `fb_bpp` | empty, `[1920, 1080]`, `16` | write frames to a regular file instead of a device (development) |
 | `cover_width` | `200` | width of the shelf's cached covers; 200 keeps the 186 px face-outs sharp |
 | `now_cover_width` | `520` | width of the Now listening cover |
+| `display` | `fb` | `fb` (the framebuffer, or `fb_file`) or `png`: every frame replaces a PNG file, for running off the Pi behind another server (`deploy/ryzen/`) |
+| `png_path` | empty | the PNG with `display` `png`; empty is `frame.png` in `state_dir` |
 
 A second wall is one more entry in `walls`; `/show {"screen": "<name>"}` switches to
 it.
 
 ### The HTTP API
 
-All on port 8360, JSON in and out, no auth. Every write answers 202 and happens on
-the render thread.
+All on port 8360, JSON in and out (the two images aside), no auth. Every write
+answers 202 and happens on the render thread.
 
 | Call | Body | Effect |
 |------|------|--------|
@@ -312,7 +314,9 @@ the render thread.
 | `POST /show` | `{"screen": "<wall>"}` | that wall, at the section it was last on |
 | `POST /screen` | `{"on": bool, "dim": 0..1}` | power through the framebuffer's blank; `dim` multiplies the frame's brightness. A bare `{"on": true}` restores full brightness |
 | `POST /badge` | `{"message_waiting": bool, "dnd": bool, "from": "<name>", "count": n}` | the message mark in the Now listening footer |
-| `GET /state` | | `{"wall", "walls", "shelf": {"section", "sections", "next_turn"}, "badge", "screen", "busy", "last_render", "now_listening": {"item_id", "title", "pct"}}` |
+| `GET /state` | | `{"wall", "walls", "shelf": {"section", "sections", "next_turn"}, "badge", "screen", "busy", "last_render", "frame", "now_listening": {"item_id", "title", "author", "pct", "cover"}}`; `frame` counts the frames written since start (on the framebuffer: the compositions drawn), `cover` is true when the Now listening cover has loaded |
+| `GET /cover` | | the Now listening cover (JPEG), 404 when there is none |
+| `GET /frame.png` | | the last frame, with `display` `png` only (404 otherwise, and before the first frame) |
 
 ### Home Assistant
 
@@ -399,6 +403,7 @@ plugins/estante_lib/        the renderer (the folder name is left over from the 
   render_now.py             the Now listening column
   render_screen.py          the full frame and RGB565 conversion
   display_fb.py             framebuffer geometry, writes and DPMS blank
+  display_png.py            the PNG display: atomic frame writes and a frame counter
   fonts/                    EB Garamond and Inter (OFL)
 scripts/
   install.sh                idempotent Pi installer, with --dry-run
@@ -407,6 +412,8 @@ scripts/
   record_fixtures.py        records sanitized Audiobookshelf responses for the tests (GET only)
   make_icons.py             icons for the old InkyPi plugin grid
 ha/estante_screen.yaml      Home Assistant rest_command and automations
+Dockerfile, requirements.txt  the container for the PNG display
+deploy/ryzen/               compose file and notes for running it off the Pi
 tests/                      the suite, fake_abs.py and the recorded fixtures
 docs/images, docs/readme    the images in this README
 ```

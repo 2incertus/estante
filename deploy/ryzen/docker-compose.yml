@@ -1,0 +1,26 @@
+# estante-ctl in a container, drawing to a PNG instead of a framebuffer.
+# Run from this directory: docker compose up -d --build (see README.md here).
+name: estante
+services:
+  estante:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: estante:local
+    container_name: estante
+    # host network: the API binds to the address in the config (keep it 127.0.0.1)
+    network_mode: host
+    restart: unless-stopped
+    user: "${ESTANTE_UID:-1000}:${ESTANTE_GID:-1000}"
+    mem_limit: 256m
+    memswap_limit: 256m
+    environment:
+      ESTANTE_CONFIG: /etc/estante/estante.json
+    volumes:
+      - ${ESTANTE_DATA:-/srv/appdata/estante}:/data
+      - ${ESTANTE_CONFIG_FILE:?set ESTANTE_CONFIG_FILE to the path of estante.json}:/etc/estante/estante.json:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"

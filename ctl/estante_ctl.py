@@ -5,7 +5,8 @@ One always-on composition: Now listening on the left, one library as a shelf
 of spines on the right, a section of three boards at a time, turning every
 `shelf_minutes`. Polls Audiobookshelf, answers Ouvido's /swap (next shelf),
 /show and /badge and Home Assistant's /screen, and writes finished frames to
-/dev/fb0.
+/dev/fb0, or with `"display": "png"` to a PNG file that /frame.png serves (for
+running off the Pi, behind another server that shows the image).
 Stdlib only here; Pillow lives behind estante_lib's render modules.
 """
 import argparse
@@ -26,6 +27,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from estante_lib.abs import AbsClient, AbsError, CoverCache  # noqa: E402
 from estante_lib.display_fb import FbInfo, FileFramebuffer, Framebuffer  # noqa: E402
+from estante_lib.display_png import PngFramebuffer  # noqa: E402
 from estante_lib.model import (  # noqa: E402
     finished_in_year,
     pick_now_listening,
@@ -73,7 +75,10 @@ DEFAULTS = {
     "cover_width": 200,
     "now_cover_width": 520,
     "shelf_minutes": 2,
+    "display": "fb",
+    "png_path": "",
 }
+DISPLAYS = ("fb", "png")
 
 WALL_TITLES = {"audiobooks": "The shelf", "light_novels": "Light novels"}
 ACTIONS = ("show", "redraw")
@@ -107,6 +112,8 @@ def load_config(path=None):
         cfg.update(loaded)
     if cfg["rotate"] not in (0, 180):
         raise ValueError(f"rotate must be 0 or 180, not {cfg['rotate']!r}")
+    if cfg["display"] not in DISPLAYS:
+        raise ValueError(f"display must be one of {', '.join(DISPLAYS)}, not {cfg['display']!r}")
     _check_walls(cfg["walls"])
     get_theme(cfg["theme"])
     return cfg
@@ -171,8 +178,18 @@ def resolve_walls(cfg, client):
     return walls
 
 
+def png_path(cfg):
+    return cfg.get("png_path") or os.path.join(cfg["state_dir"], "frame.png")
+
+
 def open_framebuffer(cfg):
-    """The real /dev/fb0, or with `fb_file` a regular file shaped like `fb_size` at `fb_bpp`."""
+    """The real /dev/fb0, or with `fb_file` a regular file shaped like `fb_size` at `fb_bpp`.
+
+    With `"display": "png"`, a PNG file of the canvas size at `png_path` (default
+    frame.png in the state directory) instead.
+    """
+    if cfg.get("display") == "png":
+        return PngFramebuffer(png_path(cfg), cfg["canvas"])
     if cfg.get("fb_file"):
         w, h = (int(v) for v in cfg["fb_size"])
         bpp = int(cfg["fb_bpp"])
@@ -244,6 +261,7 @@ class Conductor(threading.Thread):
         self._wall_art = {}
         self._covers_wall = None
         self._cover_misses = set()
+        # ((item id, updated_at), cover image or None, cached JPEG path or None)
         self._now_cover = None
 
     @staticmethod
@@ -387,6 +405,7 @@ class Conductor(threading.Thread):
             nl = self._nl
             next_turn = datetime.now(timezone.utc) + timedelta(seconds=max(0.0, self._turn_at - self.clock()))
             return {
+                "frame": getattr(self.fb, "frame", self.render_count),
                 "shelf": {
                     "section": self._section + 1,
                     "sections": self._sections,
@@ -399,7 +418,15 @@ class Conductor(threading.Thread):
                 "busy": self._busy,
                 "last_render": self._last_render,
                 "now_listening": (
-                    {"item_id": nl.item_id, "title": nl.title, "pct": int(nl.pct * 100)} if nl else None
+                    {
+                        "item_id": nl.item_id,
+                        "title": nl.title,
+                        "author": nl.author,
+                        "pct": int(nl.pct * 100),
+                        "cover": self._now_cover_path(nl) is not None,
+                    }
+                    if nl
+                    else None
                 ),
             }
 
@@ -414,16 +441,24 @@ class Conductor(threading.Thread):
             self.fb.show(bytes(info.width * info.height * info.bytes_per_pixel), info.size)
 
     def _blit(self, img):
-        """Write `img` unless the screen is off by the time it is ready; True when written."""
+        """Write `img` unless the screen is off by the time it is ready; True when written.
+
+        A writer with `write(img)` (the PNG display) takes the image itself; the
+        framebuffer gets it converted to its pixel format.
+        """
         if self.cfg["rotate"] == 180:
             img = img.rotate(180)
-        pixels = to_fb_bytes(img, self.fb.info)
+        write = getattr(self.fb, "write", None)
+        pixels = None if write else to_fb_bytes(img, self.fb.info)
         with self._fb_lock:
             with self._lock:
                 on = self._screen["on"]
             if not on:
                 return False
-            self.fb.show(pixels, self.fb.info.size)
+            if write:
+                write(img)
+            else:
+                self.fb.show(pixels, self.fb.info.size)
         return True
 
     # conductor thread
@@ -477,7 +512,8 @@ class Conductor(threading.Thread):
             self._cover_misses.clear()
             self._covers_stalled = False
             if self._now_cover is not None and self._now_cover[1] is None:
-                self._now_cover = None
+                with self._lock:
+                    self._now_cover = None
         with self._lock:
             self._nl = nl
             self._wall = index
@@ -627,8 +663,42 @@ class Conductor(threading.Thread):
         key = (nl.item_id, nl.updated_at)
         if self._now_cover is None or self._now_cover[0] != key:
             path = self.covers.path(nl.item_id, nl.updated_at, self.cfg["now_cover_width"])
-            self._now_cover = (key, load_image(path) if path else None)
+            img = load_image(path) if path else None
+            with self._lock:
+                self._now_cover = (key, img, path if img is not None else None)
         return self._now_cover[1]
+
+    def _now_cover_path(self, nl):
+        """The cached cover file of `nl` once it has loaded, else None; under _lock."""
+        cover = self._now_cover
+        if nl is None or cover is None or cover[0] != (nl.item_id, nl.updated_at):
+            return None
+        return cover[2]
+
+    def now_cover(self):
+        """The JPEG bytes of the Now listening cover on screen, or None."""
+        with self._lock:
+            path = self._now_cover_path(self._nl)
+        if path is None:
+            return None
+        try:
+            with open(path, "rb") as f:
+                return f.read()
+        except OSError:
+            # a newer cover replaced it in the cache: the next render loads that one
+            return None
+
+    def png_display(self):
+        return callable(getattr(self.fb, "read", None))
+
+    def frame_png(self):
+        """(frame number, PNG bytes) of the last frame with the PNG display, else None."""
+        read = getattr(self.fb, "read", None)
+        if read is None:
+            return None
+        frame = self.fb.frame
+        body = read()
+        return None if body is None else (frame, body)
 
     def _render(self):
         """Compose the screen from the last poll and blit it; the mark until ABS has answered.
@@ -785,7 +855,15 @@ def parse_screen(data):
 
 
 def make_handler(conductor):
-    routes = {"/swap": "POST", "/show": "POST", "/badge": "POST", "/screen": "POST", "/state": "GET"}
+    routes = {
+        "/swap": "POST",
+        "/show": "POST",
+        "/badge": "POST",
+        "/screen": "POST",
+        "/state": "GET",
+        "/cover": "GET",
+        "/frame.png": "GET",
+    }
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "estante-ctl"
@@ -798,6 +876,16 @@ def make_handler(conductor):
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _send_bytes(self, body, content_type, headers=()):
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            for name, value in headers:
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(body)
 
@@ -818,6 +906,22 @@ def make_handler(conductor):
                 return
             if path == "/state":
                 self._send(200, conductor.snapshot())
+                return
+            if path == "/cover":
+                body = conductor.now_cover()
+                if body is None:
+                    self._send(404, {"error": "no cover"})
+                else:
+                    self._send_bytes(body, "image/jpeg")
+                return
+            if path == "/frame.png":
+                frame = conductor.frame_png()
+                if not conductor.png_display():
+                    self._send(404, {"error": "not a PNG display"})
+                elif frame is None:
+                    self._send(404, {"error": "no frame yet"})
+                else:
+                    self._send_bytes(frame[1], "image/png", [("X-Estante-Frame", str(frame[0]))])
                 return
             if path == "/swap":
                 self._send(202, conductor.next_shelf())
@@ -931,7 +1035,10 @@ def main(argv=None):
     )
     cfg = load_config(args.config)
     fb = open_framebuffer(cfg)
-    log.info("framebuffer %sx%s at %s bpp, canvas %sx%s", *fb.info.size, fb.info.bpp, *cfg["canvas"])
+    if cfg["display"] == "png":
+        log.info("PNG display %sx%s at %s", *fb.info.size, fb.path)
+    else:
+        log.info("framebuffer %sx%s at %s bpp, canvas %sx%s", *fb.info.size, fb.info.bpp, *cfg["canvas"])
     conductor = Conductor(cfg, make_client(cfg), fb, state_file(cfg))
     done = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: done.set())

@@ -1,3 +1,4 @@
+import io
 import json
 import logging
 import socket
@@ -9,6 +10,7 @@ import urllib.request
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "ctl"))
@@ -16,6 +18,7 @@ sys.path.insert(0, str(REPO / "ctl"))
 import estante_ctl  # noqa: E402
 from estante_lib.abs import AbsClient, AbsError  # noqa: E402
 from estante_lib.display_fb import FbInfo, FileFramebuffer  # noqa: E402
+from estante_lib.display_png import PngFramebuffer  # noqa: E402
 from estante_lib.render_screen import render_mark, to_fb_bytes  # noqa: E402
 from estante_lib.state import read_state, write_state  # noqa: E402
 from estante_lib.theme import DARK  # noqa: E402
@@ -25,7 +28,7 @@ PROGRESS_PATH = f"/api/me/progress/{IN_PROGRESS_ID}"
 AUDIOBOOKS_ID = "b14de8f5-99a5-4cba-b970-6a2cb65f2993"
 LIGHT_NOVELS_ID = "65bcd45d-1cce-496c-950e-4f3aabf5f5eb"
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
-SNAPSHOT_KEYS = {"wall", "walls", "badge", "screen", "busy", "last_render", "now_listening", "shelf"}
+SNAPSHOT_KEYS = {"wall", "walls", "badge", "screen", "busy", "last_render", "now_listening", "shelf", "frame"}
 TWO_WALLS = [
     {"name": "audiobooks", "library_id": ""},
     {"name": "light_novels", "library_id": ""},
@@ -225,6 +228,7 @@ def test_defaults_and_example_config():
     assert d["fb_file"] == "" and d["fb_size"] == [1920, 1080] and d["fb_bpp"] == 16
     assert d["theme"] == "dark" and d["state_dir"] == "/var/lib/estante"
     assert d["shelf_minutes"] == 2
+    assert d["display"] == "fb" and d["png_path"] == ""
     example = json.loads((REPO / "ctl" / "estante.example.json").read_text())
     assert example == d
 
@@ -582,7 +586,8 @@ def test_state_snapshot_keys(http, conductor):
     assert r.status == 200 and r.content_type == "application/json"
     assert set(r.body) == SNAPSHOT_KEYS
     assert set(r.body["screen"]) == {"on", "dim"}
-    assert set(r.body["now_listening"]) == {"item_id", "title", "pct"}
+    assert set(r.body["now_listening"]) == {"item_id", "title", "author", "pct", "cover"}
+    assert r.body["frame"] == conductor.render_count
     assert r.body["busy"] in (True, False)
     assert r.body["last_render"].endswith("+00:00")
 
@@ -1093,3 +1098,157 @@ def test_a_saved_section_past_the_end_clamps_to_the_last(make_conductor, tmp_pat
     rendered(c)
     shelf = shelf_of(c)
     assert shelf["section"] == shelf["sections"]
+
+
+# the PNG display (Estante off the Pi: the frame is a file another server shows)
+
+
+def get_raw(http, path):
+    """(status, content type, headers, body bytes) of a GET."""
+    try:
+        with urllib.request.urlopen(http.base + path, timeout=5) as resp:
+            return resp.status, resp.headers.get("Content-Type"), resp.headers, resp.read()
+    except urllib.error.HTTPError as e:
+        with e:
+            return e.code, e.headers.get("Content-Type"), e.headers, e.read()
+
+
+@pytest.fixture
+def png_conductor(make_conductor, tmp_path):
+    return make_conductor(display="png", png_path=str(tmp_path / "shelf" / "frame.png"))
+
+
+@pytest.fixture
+def png_http(png_conductor):
+    server = estante_ctl.serve(png_conductor.cfg, png_conductor)
+    yield Http(server)
+    server.shutdown()
+    server.server_close()
+
+
+def png_rendered(conductor):
+    wait_until(lambda: conductor.snapshot()["last_render"] is not None)
+    wait_until(lambda: not conductor.snapshot()["busy"])
+    with Image.open(conductor.fb.path) as img:
+        img.load()
+        return img.copy()
+
+
+def test_open_framebuffer_png(tmp_path):
+    cfg = dict(estante_ctl.DEFAULTS, display="png", png_path=str(tmp_path / "out" / "frame.png"))
+    fb = estante_ctl.open_framebuffer(cfg)
+    assert isinstance(fb, PngFramebuffer)
+    assert fb.path == str(tmp_path / "out" / "frame.png")
+    assert fb.info.size == (1920, 1080) and fb.frame == 0
+    # without png_path the frame lives in the state directory
+    cfg = dict(estante_ctl.DEFAULTS, display="png", state_dir=str(tmp_path / "state"), canvas=[960, 540])
+    fb = estante_ctl.open_framebuffer(cfg)
+    assert fb.path == str(tmp_path / "state" / "frame.png") and fb.info.size == (960, 540)
+    # the framebuffer path is unchanged: "fb" (the default) still opens the file or the device
+    cfg = dict(estante_ctl.DEFAULTS, fb_file=str(tmp_path / "fb"))
+    fb = estante_ctl.open_framebuffer(cfg)
+    try:
+        assert isinstance(fb, FileFramebuffer)
+    finally:
+        fb.close()
+
+
+def test_load_config_rejects_an_unknown_display(tmp_path):
+    path = tmp_path / "estante.json"
+    path.write_text(json.dumps({"display": "hdmi"}))
+    with pytest.raises(ValueError, match="display"):
+        estante_ctl.load_config(str(path))
+    path.write_text(json.dumps({"display": "png", "png_path": "/data/frame.png"}))
+    assert estante_ctl.load_config(str(path))["display"] == "png"
+
+
+def test_png_display_writes_the_composition(png_conductor):
+    img = png_rendered(png_conductor)
+    assert img.size == (1920, 1080) and img.mode == "RGB"
+    assert img.tobytes() != render_mark(DARK, SIZE).tobytes()
+    # the mark at boot, then the composition
+    assert png_conductor.snapshot()["frame"] >= 2
+    assert png_conductor.snapshot()["frame"] == png_conductor.fb.frame
+
+
+def test_png_display_honours_rotate(make_conductor, tmp_path):
+    up = png_rendered(make_conductor(display="png", png_path=str(tmp_path / "up.png"), fb_name="a"))
+    down = png_rendered(
+        make_conductor(display="png", png_path=str(tmp_path / "down.png"), fb_name="b", rotate=180)
+    )
+    assert down.rotate(180).crop((0, 0, 600, 1080)).tobytes() == up.crop((0, 0, 600, 1080)).tobytes()
+
+
+def test_frame_png_route(png_http, png_conductor):
+    png_rendered(png_conductor)
+    status, ctype, headers, body = get_raw(png_http, "/frame.png")
+    assert status == 200 and ctype == "image/png"
+    assert headers.get("Cache-Control") == "no-store"
+    assert int(headers.get("X-Estante-Frame")) >= 2
+    with Image.open(io.BytesIO(body)) as img:
+        assert img.size == (1920, 1080)
+    assert png_http.post("/frame.png").status == 405
+
+
+def test_frame_png_is_404_on_the_framebuffer(http, conductor):
+    rendered(conductor)
+    r = http.get("/frame.png")
+    assert r.status == 404 and r.content_type == "application/json"
+    assert r.body == {"error": "not a PNG display"}
+
+
+def test_frame_png_is_404_before_the_first_frame(make_conductor, tmp_path):
+    c = make_conductor(start=False, display="png", png_path=str(tmp_path / "frame.png"))
+    server = estante_ctl.serve(c.cfg, c)
+    try:
+        r = Http(server).get("/frame.png")
+        assert r.status == 404 and r.body == {"error": "no frame yet"}
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_cover_route_404_without_book(make_conductor):
+    c = make_conductor(start=False)
+    server = estante_ctl.serve(c.cfg, c)
+    try:
+        r = Http(server).get("/cover")
+        assert r.status == 404 and r.content_type == "application/json"
+        assert r.body == {"error": "no cover"}
+        assert c.snapshot()["now_listening"] is None
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_cover_route_serves_the_now_listening_cover(http, conductor):
+    rendered(conductor)
+    status, ctype, headers, body = get_raw(http, "/cover")
+    assert status == 200 and ctype == "image/jpeg"
+    assert body == (FIXTURES / "covers" / f"{IN_PROGRESS_ID}-w400.jpg").read_bytes()
+    assert headers.get("Cache-Control") == "no-store"
+    assert http.post("/cover").status == 405
+
+
+def test_cover_route_404_when_the_book_has_no_cover(make_conductor):
+    # the fake records Overgeared's cover only at width 400
+    c = make_conductor(now_cover_width=999)
+    server = estante_ctl.serve(c.cfg, c)
+    try:
+        rendered(c)
+        nl = c.snapshot()["now_listening"]
+        assert nl["item_id"] == IN_PROGRESS_ID and nl["cover"] is False
+        assert Http(server).get("/cover").status == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_snapshot_has_author(http, conductor):
+    rendered(conductor)
+    nl = http.get("/state").body["now_listening"]
+    assert nl["item_id"] == IN_PROGRESS_ID
+    assert nl["title"] == "Overgeared"
+    assert nl["author"] == "Park Saenal"
+    assert nl["cover"] is True
+    assert 0 <= nl["pct"] <= 100
