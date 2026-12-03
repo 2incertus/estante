@@ -13,7 +13,7 @@
 ## Decisions taken 2026-11-12 (Mathias)
 
 - Screen: KYY K3, Amazon B088TLQR3K, 15.6" 1920x1080 60 Hz IPS, mini HDMI + USB-C (DP alt) + USB-C power, no battery, smart cover as stand, speakers. No e-ink panel will be bought.
-- Host: the Pi 3B+ (192.168.68.76, hostname `mathias`, user `admin`, ryzen key authorized) over HDMI; the screen is powered by its own 5 V adapter, never the Pi's USB ports.
+- Host: the Pi 3B+ (<pi-ip>, hostname `<pi-hostname>`, user `<pi-user>`, ryzen key authorized) over HDMI; the screen is powered by its own 5 V adapter, never the Pi's USB ports.
 - Layout: Now listening always on the left; the whole cover wall of one library on the right; a swap toggles the wall between Audiobooks and Light Novels. Nothing rotates away.
 - Night: screen off at night and on when the office is in use, through Home Assistant; dimmed in the evening.
 
@@ -32,7 +32,7 @@
 ## Contracts (frozen with Ouvido 2026-11-12)
 
 - Ouvido (voice, on the Pi, host networking) calls: `POST http://127.0.0.1:8360/swap` ("swap the shelf/wall"), `POST /show {"screen":"light_novels"}` or `{"screen":"audiobooks"}`, `POST /badge {"message_waiting":bool,"dnd":bool,"from":"Jasmine"}`. All 202.
-- HA calls `POST http://192.168.68.76:8360/screen {"on":bool,"dim":0..1}` (202) through a `rest_command`.
+- HA calls `POST http://<pi-ip>:8360/screen {"on":bool,"dim":0..1}` (202) through a `rest_command`.
 - `GET /state` returns `{"wall","walls","badge","screen":{"on","dim"},"busy","last_render","now_listening":{"item_id","title","pct"}}`.
 - Ports on the Pi: 8360 Estante, 8600 Ouvido. No GPIO used by Estante. HDMI and `/dev/fb0` belong to Estante.
 
@@ -170,5 +170,5 @@ Removed: plugins/now_listening/, plugins/the_shelf/, plugins/estante_lib/inkypi_
 
 ### Task 5: Home Assistant (ha-dev rules: check existing office automations first, verify triggers)
 
-- `rest_command.estante_screen` (POST `http://192.168.68.76:8360/screen`, JSON payload with `on` and `dim` templates) in `configuration.yaml` (or `rest_command.yaml` include), `rest_command.reload`.
+- `rest_command.estante_screen` (POST `http://<pi-ip>:8360/screen`, JSON payload with `on` and `dim` templates) in `configuration.yaml` (or `rest_command.yaml` include), `rest_command.reload`.
 - Automations: `Estante screen: office in use` (trigger `input_boolean.office_occupied` on, condition time 07:00 to 23:30 -> on, dim 1.0 before 19:00 else 0.6); `Estante screen: office empty` (off after 15 min off); `Estante screen: night` (23:30 -> off); `Estante screen: morning` (07:00 and office occupied -> on). Keep the reference YAML in `ha/estante_screen.yaml`. Verify by firing each and reading `/state` on the Pi.
